@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { generateTempPassword, TEMP_ALPHABET, TEMP_PASSWORD_BITS, checkNewPassword, loginPermissionError, loginStatusOf, plusAddress, isValidEmail } from "@/lib/staffLogin";
+import { permEditError, permEditInput, generateTempPassword, TEMP_ALPHABET, TEMP_PASSWORD_BITS, checkNewPassword, loginPermissionError, loginStatusOf, plusAddress, isValidEmail } from "@/lib/staffLogin";
 import { loginAction, loginStatus, changeOwnPassword, HttpError, type LoginDeps, type StaffRow, type AuditRow, type NewStaffRow } from "@/lib/staffLoginServer";
 import { passwordStrength, emailWords } from "@/lib/staffLogin";
 
@@ -506,5 +506,34 @@ describe("監査対応：オーナー保護・メール一致での停止・他�
     // 退職済み（active=false）の他社行でも同じ（行が残っている＝その会社が管理している）
     f.staff.find(x => x.id === id(6))!.active = false;
     expect((await err(loginAction(f.deps, "jwt-owner", { kind: "issue", staff_id: id(4), email: "other@x.jp", link_existing: true })))?.status).toBe(409);
+  });
+});
+
+describe("設定＞ユーザー：権限を編集", () => {
+  const owner = { staff_id: "o1", auth_user_id: "ao1", role: "owner" as const };
+  const t = (o: Partial<{ id: string; role: "owner" | "manager" | "staff" | "viewer"; active: boolean; auth_user_id: string }> = {}) => ({ id: "s1", role: "staff" as const, active: true, auth_user_id: "as1", ...o });
+  it("オーナーだけ。自分・ほかのオーナー・退職した人は変えられない", () => {
+    expect(permEditError(owner, t())).toBeNull();
+    expect(permEditError(owner, t({ role: "manager" }))).toBeNull();
+    expect(permEditError({ staff_id: "m1", role: "manager" }, t())).toMatch(/オーナーだけ/);
+    expect(permEditError({ staff_id: "s9", role: "staff" }, t())).toMatch(/オーナーだけ/);
+    expect(permEditError({ role: null }, t())).toMatch(/オーナーだけ/);
+    expect(permEditError(owner, t({ id: "o1" }))).toMatch(/自分/);
+    expect(permEditError(owner, t({ id: "x", auth_user_id: "ao1" }))).toMatch(/自分/);
+    expect(permEditError(owner, t({ id: "o2", role: "owner" }))).toMatch(/オーナーの権限/);
+    expect(permEditError(owner, t({ active: false }))).toMatch(/退職/);
+  });
+  it("役割・見られる店舗・所属店舗だけを入れ替える（ほかの項目はそのまま。メール等は送らない）", () => {
+    const staff = { id: "s1", company_id: "c1", name: "竹", role: "staff" as const, active: true, email: "a@example.com", auth_user_id: "as1", color: "#fff", show_on_ledger: true, nomination_fee: 500, home_store_id: "st1", store_ids: ["st1"] };
+    const r = permEditInput(staff, "manager", ["st1", "st2", "st2"])!;
+    expect(r).toMatchObject({ id: "s1", name: "竹", role: "manager", store_ids: ["st1", "st2"], home_store_id: "st1", color: "#fff", show_on_ledger: true, nomination_fee: 500, active: true });
+    expect("email" in r).toBe(false); expect("auth_user_id" in r).toBe(false); expect("company_id" in r).toBe(false);
+    // 所属店舗が外れたら先頭に
+    expect(permEditInput(staff, "staff", ["st2", "st3"])!.home_store_id).toBe("st2");
+    // 店舗0・オーナー・閲覧のみ・変な値は保存しない
+    expect(permEditInput(staff, "staff", [])).toBeNull();
+    expect(permEditInput(staff, "owner", ["st1"])).toBeNull();
+    expect(permEditInput(staff, "viewer", ["st1"])).toBeNull();
+    expect(permEditInput(staff, undefined, ["st1"])).toBeNull();
   });
 });

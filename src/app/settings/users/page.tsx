@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getRepo, type Staff, type StaffLoginInfo, type StaffLoginStatusResult, type StaffRole, type Store } from "@/lib/db";
 import { useOverlayClose } from "@/lib/overlayClose";
-import { MIN_PASSWORD, USER_ROLES, isValidEmail, loginPermissionError, normalizeEmail, passwordStrength, plusAddress, type StaffLoginKind, type UserRole } from "@/lib/staffLogin";
+import { MIN_PASSWORD, USER_ROLES, isUserRole, isValidEmail, loginPermissionError, normalizeEmail, passwordStrength, permEditError, permEditInput, plusAddress, type StaffLoginKind, type UserRole } from "@/lib/staffLogin";
 import { LoginHistoryList } from "../staff/StaffLogin";
 import { SettingsFrame, useAdmin, Field } from "../SettingsParts";
 
@@ -72,6 +72,9 @@ export default function UsersSettingsPage() {
   const [formErr, setFormErr] = useState<{ text: string; exists?: boolean } | null>(null);
   const [pwFor, setPwFor] = useState<{ staff: Staff; password: string; must_change: boolean } | null>(null);
   const [pwErr, setPwErr] = useState("");
+  /** 権限を編集（役割・見られる店舗）。オーナーが、自分とオーナー以外の人に */
+  const [perm, setPerm] = useState<{ staff: Staff; role: UserRole; store_ids: string[] } | null>(null);
+  const [permErr, setPermErr] = useState("");
 
   const load = useCallback(async () => {
     setList(await repo.allStaff());
@@ -102,6 +105,29 @@ export default function UsersSettingsPage() {
   const closePw = useCallback(() => setPwFor(null), []);
   const addOverlay = useOverlayClose(closeAdd);   // 中でドラッグ選択して背景の上で離しても閉じない
   const pwOverlay = useOverlayClose(closePw);
+  const closePerm = useCallback(() => setPerm(null), []);
+  const permOverlay = useOverlayClose(closePerm);
+  function openPerm(s: Staff) {
+    setPermErr(""); setMsg(null);
+    // 店舗が1つの会社では店舗欄を出さない（今の店舗のまま）。店舗の無い人は、今の店舗を初期値にする
+    const ids = (s.store_ids || []).filter(id => stores.some(x => x.id === id));
+    setPerm({ staff: s, role: isUserRole(s.role) ? s.role : "staff", store_ids: ids.length ? ids : cur ? [cur.id] : [] });
+  }
+  async function submitPerm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!perm) return;
+    const bad = permEditError(actor, perm.staff);
+    const input = permEditInput(perm.staff, perm.role, perm.store_ids);
+    if (bad || !input) { setPermErr(bad || "店舗を1つ以上チェックしてください"); return; }
+    setBusy(true); setPermErr("");
+    try {
+      await repo.saveStaff(input);
+      setPerm(null);
+      setMsg({ ok: true, text: `${perm.staff.name}さんの権限を変えました（役割：${ROLE_LABEL[perm.role]}${multiStore ? `・見られる店舗：${perm.store_ids.map(storeName).filter(Boolean).join("・")}` : ""}）。本人の画面には、次に開き直したときから反映されます` });
+      await load();
+    } catch (e) { setPermErr((e as Error).message); }
+    finally { setBusy(false); }
+  }
   const attachTo = form?.mode === "existing" ? list.find(s => s.id === form.staff_id) : undefined;
   const suggestion = form ? plusAddress(storeEmail, attachTo?.name_en ?? null, list.length + 1) : null;
   const formEmail = normalizeEmail(form?.email || "");
@@ -195,6 +221,7 @@ export default function UsersSettingsPage() {
               {server && s.active !== false && !self && (
                 <div className="flex flex-wrap gap-1.5 w-full sm:w-auto justify-end">
                   {st.label === "未発行" && !why("create_user", s) && <button className="btn" disabled={busy} onClick={() => openAdd(s.id)}>ログインを作る</button>}
+                  {!permEditError(actor, s) && <button className="btn" disabled={busy} onClick={() => openPerm(s)} data-testid="user-perm">権限を編集</button>}
                   {st.label === "ログイン可" && !why("set_password", s) && <button className="btn" disabled={busy} onClick={() => { setPwErr(""); setMsg(null); setPwFor({ staff: s, password: "", must_change: true }); }} data-testid="user-setpw">パスワードを変更</button>}
                   {st.label === "ログイン可" && !why("stop", s) && <button className="btn text-danger" disabled={busy} onClick={() => stopResume(s, "stop")}>ログインを止める</button>}
                   {st.label === "停止中" && !why("resume", s) && <button className="btn" disabled={busy} onClick={() => stopResume(s, "resume")}>再開</button>}
@@ -278,6 +305,45 @@ export default function UsersSettingsPage() {
             <div className="flex justify-end gap-2 pt-1">
               <button type="button" className="btn" onClick={closeAdd}>やめる</button>
               <button type="submit" className="btn-primary min-h-11" disabled={busy || !formOk} data-testid="user-submit">{busy ? "作っています…" : "ユーザーを作る"}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {perm && (
+        <div className="fixed inset-0 bg-black/30 z-40 flex items-end sm:items-center justify-center" {...permOverlay} data-testid="perm-form-overlay">
+          <form className="bg-white w-full sm:max-w-md rounded-t-xl sm:rounded-xl p-4 space-y-3" onSubmit={submitPerm} data-testid="perm-form">
+            <div className="flex items-center justify-between"><h2 className="font-bold">{perm.staff.name}さんの権限を編集</h2><button type="button" className="btn" onClick={closePerm}>閉じる</button></div>
+            <Field label="役割" hint={ROLE_HINT[perm.role]}>
+              <select className="inp w-full min-h-11" value={perm.role} onChange={e => setPerm({ ...perm, role: e.target.value as UserRole })} data-testid="perm-role">
+                {USER_ROLES.map(r => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+              </select>
+            </Field>
+            {multiStore && (
+              <fieldset data-testid="perm-stores">
+                <legend className="lbl">見られる店舗</legend>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                  {stores.map(st => { const on = perm.store_ids.includes(st.id); return (
+                    <label key={st.id} className="flex items-center gap-1.5 text-sm min-h-9">
+                      <input type="checkbox" className="w-5 h-5 shrink-0" checked={on} data-testid="perm-store-check"
+                        onChange={e => setPerm({ ...perm, store_ids: e.target.checked ? [...perm.store_ids, st.id] : perm.store_ids.filter(x => x !== st.id) })} />
+                      {st.name}{st.id === cur?.id && <span className="text-[11px] text-ink-mute">（今の店舗）</span>}
+                    </label>
+                  ); })}
+                </div>
+                <div className={`text-[11px] mt-0.5 ${perm.store_ids.length === 0 ? "text-rose-600" : "text-ink-mute"}`}>
+                  {perm.store_ids.length === 0 ? "店舗を1つ以上チェックしてください。" : "チェックした店舗の予約台帳・会計・集計を見られます。"}
+                </div>
+                {perm.staff.show_on_ledger !== false && (perm.staff.store_ids || []).some(id => !perm.store_ids.includes(id)) && (
+                  <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-300 rounded px-2 py-1 mt-1">この人は予約台帳に出る担当です。チェックを外した店舗では、台帳・シフト・ネット予約の担当からも外れます（入っている予約は残ります）。</div>
+                )}
+              </fieldset>
+            )}
+            <div className="text-[11px] text-ink-mute">オーナーにする・オーナーから外すことは、ここではできません。</div>
+            {permErr && <div className="text-sm text-rose-600" role="alert" data-testid="perm-err">{permErr}</div>}
+            <div className="flex justify-end gap-2">
+              <button type="button" className="btn" onClick={closePerm}>やめる</button>
+              <button type="submit" className="btn-primary min-h-11" disabled={busy || (multiStore && perm.store_ids.length === 0)} data-testid="perm-submit">{busy ? "保存しています…" : "保存する"}</button>
             </div>
           </form>
         </div>

@@ -190,3 +190,28 @@ export function loginPermissionError(kind: StaffLoginKind, actor: LoginActor, ta
   if (target.active === false) return "退職した人にはできません（先に「在籍」に戻してください）";
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// 設定＞ユーザー「権限を編集」：オーナーが、ほかの人の役割（スタッフ／店長）と見られる店舗を変える
+//  ・オーナーだけ。自分・ほかのオーナー・退職した人は変えられない（オーナーにする・オーナーから外すはここではできない）
+//  ・保存は 設定＞スタッフ と同じ saveStaff（DB の決まり＝RLS もそのまま効く）。変えるのは role・store_ids・home_store_id だけ
+// ---------------------------------------------------------------------------
+export function permEditError(actor: LoginActor, target: LoginTarget): string | null {
+  if (actor.role !== "owner") return "権限の編集はオーナーだけができます";
+  const self = (!!actor.staff_id && actor.staff_id === target.id) || (!!actor.auth_user_id && actor.auth_user_id === target.auth_user_id);
+  if (self) return "自分の権限はここでは変えられません";
+  if (target.role === "owner") return "オーナーの権限はここでは変えられません";
+  if (target.active === false) return "退職した人にはできません（先に「在籍」に戻してください）";
+  return null;
+}
+/** 「権限を編集」で保存する形。今のスタッフ行の内容はそのまま、役割・見られる店舗・所属店舗だけを入れ替える。
+ *  所属店舗は、新しい店舗に含まれていればそのまま、無ければ先頭。店舗0・役割がスタッフ／店長以外は null（保存しない） */
+export function permEditInput<T extends { id: string; name: string; home_store_id?: string | null }>(staff: T, role: unknown, storeIds: string[]): (Omit<T, "email" | "auth_user_id" | "company_id" | "store_ids" | "role" | "home_store_id"> & { role: UserRole; store_ids: string[]; home_store_id: string }) | null {
+  if (!isUserRole(role)) return null;
+  const ids = [...new Set(storeIds.filter(Boolean))];
+  if (ids.length === 0) return null;
+  const rest: Record<string, unknown> = { ...staff };
+  for (const k of ["email", "auth_user_id", "company_id", "store_ids", "role", "home_store_id"]) delete rest[k];
+  const home = staff.home_store_id && ids.includes(staff.home_store_id) ? staff.home_store_id : ids[0];
+  return { ...(rest as Omit<T, "email" | "auth_user_id" | "company_id" | "store_ids" | "role" | "home_store_id">), role, store_ids: ids, home_store_id: home };
+}
