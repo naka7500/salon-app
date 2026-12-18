@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import type { Booking, Menu, Shift, Staff, Store } from "@/lib/db/types";
-import { ingestHpbMail, processStoredMail, ALERT_DOUBLE, resolveMenu, type InboundIO, type InboundMail, type HpbMapping, type HpbSettings } from "../process";
+import type { Booking, Coupon, Menu, Shift, Staff, Store } from "@/lib/db/types";
+import { ingestHpbMail, processStoredMail, ALERT_DOUBLE, resolveMenu, resolveCoupon, type InboundIO, type InboundMail, type HpbMapping, type HpbSettings } from "../process";
 import { makeTestMail } from "../testMail";
 import { ensureJst } from "../tz";
 import * as F from "./fixtures";
@@ -19,12 +19,12 @@ const menus: Menu[] = [
   { id: "m4", store_id: S, name: "ペア まつ毛パーマ（2名様）", category: "technical", price: 13200, tax_rate: 0.1, duration_min: 60, interval_min: 10, sort_order: 4, active: true, people: 2 },
 ];
 let n = 0;
-function makeIO(opts: { shifts?: boolean; settings?: Partial<HpbSettings>; mappings?: HpbMapping[] } = {}) {
+function makeIO(opts: { shifts?: boolean; settings?: Partial<HpbSettings>; mappings?: HpbMapping[]; coupons?: Coupon[] } = {}) {
   const bookings: Booking[] = []; const mails: InboundMail[] = []; const notes: { kind: string; subject: string }[] = []; const customers: { id: string; name: string; kana: string | null; phone: string | null }[] = [];
   const shift = (sid: string, date: string): Shift => ({ id: `${sid}${date}`, store_id: S, staff_id: sid, date, kind: "work", start_time: "10:00", end_time: "19:00", is_store_closed: false, break_missed: false });
   const day = (iso: string) => new Date(iso).toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
   const io: InboundIO = {
-    store, staff, lanes: [], menus, mappings: opts.mappings || [],
+    store, staff, lanes: [], menus, mappings: opts.mappings || [], coupons: opts.coupons,
     settings: { store_id: S, enabled: true, ...opts.settings },
     async shiftsOn(date) { return opts.shifts === false ? [] : staff.map(s => shift(s.id, date)); },
     async bookingsOn(date) { return bookings.filter(b => day(b.start_at) === date); },
@@ -223,5 +223,51 @@ describe("HPB取り込みの反映", () => {
     await ingestHpbMail(io, tm({ kind: "new", date: "2026-11-20", start: "11:00", minutes: 60, coupon: "まつ毛パーマ", phone: "090-1234-5678" }));
     await ingestHpbMail(io, tm({ kind: "new", date: "2026-11-27", start: "11:00", minutes: 60, coupon: "まつ毛パーマ", phone: "09012345678" }));
     expect(customers).toHaveLength(1);
+  });
+});
+
+describe("HPBのクーポンを予約に付ける（2026-12-19）", () => {
+  const cp = (id: string, name: string, value: number, menu: string, x: Partial<Coupon> = {}): Coupon => ({ id, store_id: S, name, kind: "fixed", value, menu_ids: [menu], target: "all", web_visible: true, sort_order: 1, active: true, ...x });
+  const list = [
+    cp("c1", "【束感まつげで可愛い目元】まつ毛パーマ", 5500, "m1", { target: "new" }),
+    cp("c2", "【束感まつげで可愛い目元】まつ毛パーマ　￥6,600→￥5,500", 5500, "m1"),
+    cp("c3", "【フラットマットラッシュ100本】☆ブラウン無料", 5500, "m2", { target: "new" }),
+    cp("c4", "【フラットマットラッシュ100本】☆ブラウン無料", 6600, "m2"),
+    cp("c5", "【リピーター様】再開記念 ダメージレスまつ毛パーマ(60分)", 4500, "m1", { target: "repeat", publish_to: "2027-02-28" }),
+    cp("c6", "止めたクーポン まつ毛パーマ特別", 1000, "m1", { active: false }),
+  ];
+  const m1 = menus[0], m2 = menus[1];
+  it("名前が一致するクーポンを選ぶ（全角・半角・空白の違いは無視）", () => {
+    expect(resolveCoupon({ coupon: "【束感まつげで可愛い目元】まつ毛パーマ お目元・まぶたの形…", total: 5500 }, m1, list).coupon?.id).toBe("c1");
+  });
+  it("長い名前を優先する（￥6,600→￥5,500 付き）", () => {
+    expect(resolveCoupon({ coupon: "【束感まつげで可愛い目元】まつ毛パーマ ¥6,600→¥5,500 お目元…", total: 5500 }, m1, list).coupon?.id).toBe("c2");
+  });
+  it("同じ名前が2つあるときは、メールの金額と同じ特別価格のもの", () => {
+    expect(resolveCoupon({ coupon: "【フラットマットラッシュ100本】☆ブラウン無料 フラットで…", total: 6600 }, m2, list).coupon?.id).toBe("c4");
+    expect(resolveCoupon({ coupon: "【フラットマットラッシュ100本】☆ブラウン無料", total: 5500 }, m2, list).coupon?.id).toBe("c3");
+  });
+  it("金額でも決められないときは付けない（ambiguous）", () => {
+    expect(resolveCoupon({ coupon: "【フラットマットラッシュ100本】☆ブラウン無料", total: 7700 }, m2, list)).toEqual({ coupon: null, ambiguous: true });
+    expect(resolveCoupon({ coupon: "【フラットマットラッシュ100本】☆ブラウン無料", total: null }, m2, list)).toEqual({ coupon: null, ambiguous: true });
+  });
+  it("選んだメニューで使えないクーポン・止めたクーポン・期限切れは付けない", () => {
+    expect(resolveCoupon({ coupon: "【フラットマットラッシュ100本】☆ブラウン無料", total: 6600 }, m1, list).coupon).toBeNull();
+    expect(resolveCoupon({ coupon: "止めたクーポン まつ毛パーマ特別", total: 1000 }, m1, list).coupon).toBeNull();
+    expect(resolveCoupon({ coupon: "【リピーター様】再開記念 ダメージレスまつ毛パーマ(60分)", total: 4500 }, m1, list, "2027-02-28").coupon?.id).toBe("c5");
+    expect(resolveCoupon({ coupon: "【リピーター様】再開記念 ダメージレスまつ毛パーマ(60分)", total: 4500 }, m1, list, "2027-03-01").coupon).toBeNull();
+  });
+  it("クーポンが無い・メニューが決まらないときは何もしない", () => {
+    expect(resolveCoupon({ coupon: null, total: 5500 }, m1, list)).toEqual({ coupon: null, ambiguous: false });
+    expect(resolveCoupon({ coupon: "【束感まつげで可愛い目元】まつ毛パーマ", total: 5500 }, null, list)).toEqual({ coupon: null, ambiguous: false });
+    expect(resolveCoupon({ coupon: "【束感まつげで可愛い目元】まつ毛パーマ", total: 5500 }, m1, undefined)).toEqual({ coupon: null, ambiguous: false });
+  });
+  it("取り込み：一致したクーポンが予約に付く。クーポンを渡さない口では今までどおり", async () => {
+    const a = makeIO({ coupons: list });
+    await ingestHpbMail(a.io, tm({ kind: "new", date: "2026-11-20", start: "13:00", minutes: 60, coupon: "【束感まつげで可愛い目元】まつ毛パーマ　￥6,600→￥5,500" }));
+    expect(a.bookings[0]).toMatchObject({ menu_ids: ["m1"], coupon_id: "c2" });
+    const b = makeIO();
+    await ingestHpbMail(b.io, tm({ kind: "new", date: "2026-11-20", start: "13:00", minutes: 60, coupon: "【束感まつげで可愛い目元】まつ毛パーマ　￥6,600→￥5,500" }));
+    expect(b.bookings[0].coupon_id ?? null).toBeNull();
   });
 });

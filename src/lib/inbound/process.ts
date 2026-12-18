@@ -1,7 +1,7 @@
 // HPBの予約通知メール → 自社の台帳（予約）に反映する処理。本番（/api/inbound/hpb・サービスキー）とデモ（memory.ts）で同じものを使う。
 // 方針：HPBはもうお客様を受けているので、空きが無くても断らない（予約は入れて「ダブルブッキングの可能性」の赤い印をつける）。
 //       読めないメール・自信のないメールは台帳に入れず「要確認」にする（捨てない）。
-import type { Booking, Lane, Menu, Shift, Staff, Store } from "@/lib/db/types";
+import type { Booking, Coupon, Lane, Menu, Shift, Staff, Store } from "@/lib/db/types";
 import { headsAt, laneClosed, type HeadsCtx } from "@/lib/web";
 import { applyManualFix, matchKey, mergeHpbConfig, parseHpbMail, HPB_KIND_LABEL, type HpbManualFix, type HpbParsed, type HpbParserOverrides } from "./hpb";
 
@@ -40,6 +40,8 @@ export interface InboundCtx {
   menus: Menu[];
   settings: HpbSettings | null;
   mappings: HpbMapping[];
+  /** 使えるクーポン（active）。渡されなければクーポンは付けない（2026-12-19） */
+  coupons?: Coupon[];
   shiftsOn(date: string): Promise<Shift[]>;
   /** その日のこの店の予約（キャンセル含む・全部） */
   bookingsOn(date: string): Promise<Booking[]>;
@@ -81,6 +83,25 @@ export function resolveMenu(p: Pick<HpbParsed, "coupon" | "menu">, menus: Menu[]
   const d = defaultMenuId ? menus.find(m => m.id === defaultMenuId) : undefined;
   if (d) return { menu: d, people: null, via: "default" };
   return { menu: null, people: null, via: "none" };
+}
+/**
+ * HPB のクーポン名から、自社のクーポンを1つ選ぶ（2026-12-19）。
+ * ・クーポン名（空白・全角半角の違いは無視）がメールのクーポン欄に入っていて、選んだメニューで使えるものだけ
+ * ・長い名前を優先（「…まつ毛パーマ ￥6,600→￥5,500」と「…まつ毛パーマ」なら前者）
+ * ・同じ名前が2つあるとき（新規用・全員用）は、メールの金額と特別価格が同じものを選ぶ。決められなければ付けない
+ */
+export function resolveCoupon(p: Pick<HpbParsed, "coupon" | "total">, menu: Menu | null, coupons: Coupon[] | undefined, date?: string | null): { coupon: Coupon | null; ambiguous: boolean } {
+  if (!p.coupon || !menu || !coupons?.length) return { coupon: null, ambiguous: false };
+  const hay = matchKey(p.coupon);
+  const live = (c: Coupon) => c.active !== false && (!date || ((!c.publish_from || c.publish_from <= date) && (!c.publish_to || c.publish_to >= date)));
+  const hits = coupons.filter(c => live(c) && matchKey(c.name).length >= 4 && hay.includes(matchKey(c.name)) && (!c.menu_ids?.length || c.menu_ids.includes(menu.id)));
+  if (!hits.length) return { coupon: null, ambiguous: false };
+  const longest = Math.max(...hits.map(c => matchKey(c.name).length));
+  const top = hits.filter(c => matchKey(c.name).length === longest);
+  if (top.length === 1) return { coupon: top[0], ambiguous: false };
+  const byPrice = p.total != null ? top.filter(c => c.kind === "fixed" && c.value === p.total) : [];
+  if (byPrice.length === 1) return { coupon: byPrice[0], ambiguous: false };
+  return { coupon: null, ambiguous: true };
 }
 export function resolveStaff(name: string | null, staff: Staff[], mappings: HpbMapping[]): Staff | null {
   if (!name) return null;
@@ -182,6 +203,10 @@ export async function applyHpb(ctx: InboundCtx, parsed0: HpbParsed, manual?: Hpb
   const people = Math.max(1, Math.min(4, manual?.people || mm.people || (p.people > 1 ? p.people : 0) || menu?.people || 1));
   const dur = p.durationMin ?? menu?.duration_min ?? 60;
   if (p.durationMin == null && !menu) warnings.push("施術時間が分からないので60分で入れました");
+  // クーポン：名前が一致したら予約に付ける（会計で特別価格になる）。手で直したメニューのときも、そのメニューで使えるものだけ
+  const cp = resolveCoupon(p, menu ?? null, ctx.coupons, p.date);
+  if (cp.ambiguous) warnings.push(`同じ名前のクーポンが複数あり、金額でも決められませんでした（「${(p.coupon || "").slice(0, 40)}」）。会計のときにクーポンを選んでください`);
+  const couponId = cp.coupon?.id ?? null;
   const blk = dur + (menu?.interval_min || 0);
   const endIso = new Date(startMs + blk * 60000).toISOString();
 
@@ -238,7 +263,7 @@ export async function applyHpb(ctx: InboundCtx, parsed0: HpbParsed, manual?: Hpb
     for (let k = 0; k < people; k++) rows.push({
       store_id: ctx.store.id, customer_id: k === 0 ? customerId : null, customer_name: k === 0 ? null : `${display}（同行者）`, staff_id: assigned[k] ?? null, lane_id: null,
       start_at: p.startIso, end_at: endIso, status: "booked", channel: "hpb", external_ref: ref, menu_ids: menu ? [menu.id] : [], nominated: k === 0 && !!nom, pair_group: grp,
-      note: k === 0 ? noteBase : `HPB ${ref}（同行者）`, price_quote: k === 0 ? p.total : null, intake: k === 0 ? intake : null, alert,
+      note: k === 0 ? noteBase : `HPB ${ref}（同行者）`, price_quote: k === 0 ? p.total : null, intake: k === 0 ? intake : null, alert, ...(k === 0 && couponId ? { coupon_id: couponId } : {}),
     });
     const made = await ctx.insertBookings(rows);
     ids.push(...made.map(b => b.id));
@@ -252,7 +277,7 @@ export async function applyHpb(ctx: InboundCtx, parsed0: HpbParsed, manual?: Hpb
       const b = rows[k];
       if (k >= people) { await ctx.updateBooking(b.id, { status: "cancelled", note: `${b.note || ""}／HPB変更で人数が減ったためキャンセル` }); continue; }
       await ctx.updateBooking(b.id, { start_at: p.startIso, end_at: endIso, staff_id: assigned[k] ?? b.staff_id ?? null, ...(menu ? { menu_ids: [menu.id] } : {}), pair_group: people > 1 ? grp : b.pair_group ?? null, alert,
-        ...(k === 0 ? { nominated: !!nom, price_quote: p.total ?? b.price_quote ?? null } : {}), note: `${b.note ? b.note + "／" : ""}HPB変更 ${prevLabel}→${label(p.startIso)}` });
+        ...(k === 0 ? { nominated: !!nom, price_quote: p.total ?? b.price_quote ?? null, ...(couponId ? { coupon_id: couponId } : {}) } : {}), note: `${b.note ? b.note + "／" : ""}HPB変更 ${prevLabel}→${label(p.startIso)}` });
       ids.push(b.id);
     }
     if (people > rows.length) {

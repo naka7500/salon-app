@@ -2,7 +2,7 @@
 // サービスキー（SUPABASE_SERVICE_ROLE_KEY）で Supabase に書く。キーが無ければ何もしない（501）。
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Booking, Lane, Menu, Shift, Staff, Store } from "@/lib/db/types";
+import type { Booking, Coupon, Lane, Menu, Shift, Staff, Store } from "@/lib/db/types";
 import { isTestStore } from "@/lib/db/types";
 import { ensureJst } from "./tz";
 import { ingestHpbMail, processStoredMail, type HpbMapping, type HpbSettings, type InboundIO, type InboundMail } from "./process";
@@ -44,9 +44,10 @@ export async function storeIO(storeId: string): Promise<InboundIO> {
   const menus = (must(await sb.from("menus").select("*").eq("store_id", storeId).eq("active", true).order("sort_order")) as Menu[]).map(m => ({ ...m, time_from: hm5(m.time_from), time_to: hm5(m.time_to) }));
   const settings = must(await sb.from("hpb_settings").select("*").eq("store_id", storeId).maybeSingle()) as HpbSettings | null;
   const mappings = must(await sb.from("hpb_mappings").select("*").eq("store_id", storeId).order("sort_order")) as HpbMapping[];
+  const coupons = must(await sb.from("coupons").select("*").eq("store_id", storeId).eq("active", true).order("sort_order")) as Coupon[];
   const dayRange = (d: string) => { const s = new Date(`${d}T00:00:00+09:00`); return [s.toISOString(), new Date(s.getTime() + 86400000).toISOString()]; };
   return {
-    store, staff, lanes, menus, settings: settings ?? { store_id: storeId, enabled: false }, mappings,
+    store, staff, lanes, menus, settings: settings ?? { store_id: storeId, enabled: false }, mappings, coupons,
     async shiftsOn(date) { return (must(await sb.from("shifts").select("*").eq("store_id", storeId).eq("date", date).not("staff_id", "is", null)) as Shift[]).map(r => ({ ...r, start_time: hm5(r.start_time), end_time: hm5(r.end_time), break_start: hm5(r.break_start), break_end: hm5(r.break_end) })); },
     async bookingsOn(date) { const [s, e] = dayRange(date); return must(await sb.from("bookings").select("*").eq("store_id", storeId).gte("start_at", s).lt("start_at", e)) as Booking[]; },
     async bookingsByRef(ref) { return must(await sb.from("bookings").select("*").eq("store_id", storeId).eq("channel", "hpb").eq("external_ref", ref)) as Booking[]; },

@@ -1108,6 +1108,7 @@ function memoryIO(s: State): InboundIO {
   return {
     store: s.store, staff: s.staff.filter(onLedger).sort(byStaffOrder), lanes: s.lanes.filter(l => l.active), menus: s.menus.filter(m => m.active),
     settings: s.hpbSettings ?? { store_id: s.store.id, enabled: isTestStore(s.store) }, mappings: s.hpbMappings ?? [],
+    coupons: (s.coupons ?? []).filter(c => c.store_id === s.store.id && c.active),
     async shiftsOn(date) { return s.shifts.filter(x => x.date === date && x.staff_id); },
     async bookingsOn(date) { return s.bookings.filter(b => localDate(b.start_at) === date); },
     async bookingsByRef(ref) { return s.bookings.filter(b => b.channel === 'hpb' && b.external_ref === ref); },
