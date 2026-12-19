@@ -225,3 +225,53 @@ describe("HPB取り込みの反映", () => {
     expect(customers).toHaveLength(1);
   });
 });
+
+describe("HPBのクーポン → 自社クーポンを予約に付ける（12/19）", () => {
+  const cp = (id: string, name: string, value: number, menu_ids: string[], x: Partial<import("@/lib/db/types").Coupon> = {}) =>
+    ({ id, store_id: S, name, kind: "fixed", value, menu_ids, target: "all", web_visible: true, sort_order: 1, active: true, ...x }) as import("@/lib/db/types").Coupon;
+  const withCoupons = (coupons: import("@/lib/db/types").Coupon[]) => { const t = makeIO(); t.io.coupons = coupons; return t; };
+
+  it("名前が同じクーポンが1つ → 付く（箱崎のテスト予約 9,350円と同じ形）", async () => {
+    const { io, bookings } = withCoupons([cp("c1", "【初回】まつエク100本＋垢抜け眉Wax ￥12,100→￥9,350", 9350, ["m2"], { target: "new" })]);
+    const r = await ingestHpbMail(io, tm({ kind: "new", date: "2027-01-09", start: "12:00", minutes: 90, coupon: "【初回】まつエク100本＋垢抜け眉Wax ￥12,100→￥9,350", total: 9350 }));
+    expect(r.mail.status).toBe("done");
+    expect(bookings[0]).toMatchObject({ coupon_id: "c1", menu_ids: ["m2"], price_quote: 9350 });
+  });
+
+  it("同じ名前が2つ（新規5,500／全員6,600）→ 予定金額で選ぶ", async () => {
+    const both = [cp("cn", "【フラットマットラッシュ100本】☆ブラウン無料", 5500, ["m2"], { target: "new" }), cp("ca", "【フラットマットラッシュ100本】☆ブラウン無料", 6600, ["m2"])];
+    const a = withCoupons(both);
+    await ingestHpbMail(a.io, tm({ kind: "new", date: "2027-01-10", start: "11:00", minutes: 60, coupon: "【フラットマットラッシュ100本】☆ブラウン無料", total: 6600 }));
+    expect(a.bookings[0].coupon_id).toBe("ca");
+    const b = withCoupons(both);
+    await ingestHpbMail(b.io, tm({ kind: "new", date: "2027-01-10", start: "11:00", minutes: 60, coupon: "【フラットマットラッシュ100本】☆ブラウン無料", total: 5500 }));
+    expect(b.bookings[0].coupon_id).toBe("cn");
+  });
+
+  it("同じ名前が2つで金額が合わない → 付けずに「要確認」", async () => {
+    const { io, bookings } = withCoupons([cp("cn", "【フラットマットラッシュ100本】☆ブラウン無料", 5500, ["m2"]), cp("ca", "【フラットマットラッシュ100本】☆ブラウン無料", 6600, ["m2"])]);
+    const r = await ingestHpbMail(io, tm({ kind: "new", date: "2027-01-10", start: "11:00", minutes: 60, coupon: "【フラットマットラッシュ100本】☆ブラウン無料", total: 7700 }));
+    expect(bookings[0].coupon_id ?? null).toBeNull();
+    expect(r.mail.status).toBe("warn");
+  });
+
+  it("オプション込みで予定金額が高い → 付く（要確認にしない）", async () => {
+    const { io, bookings } = withCoupons([cp("c1", "【初回】まつエク100本＋垢抜け眉Wax ￥12,100→￥9,350", 9350, ["m2"])]);
+    const r = await ingestHpbMail(io, tm({ kind: "new", date: "2027-01-11", start: "12:00", minutes: 90, coupon: "【初回】まつエク100本＋垢抜け眉Wax ￥12,100→￥9,350", total: 10450 }));
+    expect(bookings[0].coupon_id).toBe("c1");
+    expect(r.mail.status).toBe("done");
+  });
+
+  it("同じ名前のクーポンが無い → 今までどおり（クーポンなし）", async () => {
+    const { io, bookings } = withCoupons([cp("c1", "別のクーポン", 1000, [])]);
+    const r = await ingestHpbMail(io, tm({ kind: "new", date: "2026-11-20", start: "13:00", minutes: 60, coupon: "【新規】まつ毛パーマ", total: 6600 }));
+    expect(r.mail.status).toBe("done");
+    expect(bookings[0].coupon_id ?? null).toBeNull();
+  });
+
+  it("メニューが対応表で見つからない → クーポンの対象メニューで入る", async () => {
+    const { io, bookings } = withCoupons([cp("c1", "再開記念 垢抜け眉＋ダメージレスパーマ", 10000, ["m1"])]);
+    await ingestHpbMail(io, tm({ kind: "new", date: "2027-01-12", start: "12:00", minutes: 90, coupon: "再開記念 垢抜け眉＋ダメージレスパーマ", total: 10000 }));
+    expect(bookings[0]).toMatchObject({ coupon_id: "c1", menu_ids: ["m1"] });
+  });
+});

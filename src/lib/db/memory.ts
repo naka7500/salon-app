@@ -1106,7 +1106,7 @@ function histTimes(s: State, cid: ID): string[] {
 function memoryIO(s: State): InboundIO {
   s.inboundMails ??= [];
   return {
-    store: s.store, staff: s.staff.filter(onLedger).sort(byStaffOrder), lanes: s.lanes.filter(l => l.active), menus: s.menus.filter(m => m.active),
+    store: s.store, staff: s.staff.filter(onLedger).sort(byStaffOrder), lanes: s.lanes.filter(l => l.active), menus: s.menus.filter(m => m.active), coupons: (s.coupons ?? []).filter(c => c.active && c.store_id === s.store.id),
     settings: s.hpbSettings ?? { store_id: s.store.id, enabled: isTestStore(s.store) }, mappings: s.hpbMappings ?? [],
     async shiftsOn(date) { return s.shifts.filter(x => x.date === date && x.staff_id); },
     async bookingsOn(date) { return s.bookings.filter(b => localDate(b.start_at) === date); },

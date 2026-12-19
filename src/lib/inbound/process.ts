@@ -1,8 +1,8 @@
 // HPBの予約通知メール → 自社の台帳（予約）に反映する処理。本番（/api/inbound/hpb・サービスキー）とデモ（memory.ts）で同じものを使う。
 // 方針：HPBはもうお客様を受けているので、空きが無くても断らない（予約は入れて「ダブルブッキングの可能性」の赤い印をつける）。
 //       読めないメール・自信のないメールは台帳に入れず「要確認」にする（捨てない）。
-import type { Booking, Lane, Menu, Shift, Staff, Store } from "@/lib/db/types";
-import { headsAt, laneClosed, type HeadsCtx } from "@/lib/web";
+import type { Booking, Coupon, Lane, Menu, Shift, Staff, Store } from "@/lib/db/types";
+import { couponPrice, headsAt, laneClosed, type HeadsCtx } from "@/lib/web";
 import { applyManualFix, matchKey, mergeHpbConfig, parseHpbMail, HPB_KIND_LABEL, type HpbManualFix, type HpbParsed, type HpbParserOverrides } from "./hpb";
 
 // ---------------------------------------------------------------------------
@@ -38,6 +38,8 @@ export interface InboundCtx {
   lanes: Lane[];
   /** 使うメニュー（active） */
   menus: Menu[];
+  /** この店の有効なクーポン（HPBのクーポン名と同じ名前のものを予約に付ける。無い口では付けない） */
+  coupons?: Coupon[];
   settings: HpbSettings | null;
   mappings: HpbMapping[];
   shiftsOn(date: string): Promise<Shift[]>;
@@ -81,6 +83,29 @@ export function resolveMenu(p: Pick<HpbParsed, "coupon" | "menu">, menus: Menu[]
   const d = defaultMenuId ? menus.find(m => m.id === defaultMenuId) : undefined;
   if (d) return { menu: d, people: null, via: "default" };
   return { menu: null, people: null, via: "none" };
+}
+/**
+ * HPBのクーポン名 → 自社のクーポン（同じ名前・有効なもの）。
+ * 同じ名前が複数（新規／全員 など）のときは、メールの予定金額とクーポンの価格が合うものを選ぶ。決められなければ付けない（理由を返す）。
+ */
+export function resolveCoupon(p: Pick<HpbParsed, "coupon" | "total">, coupons: Coupon[], menus: Menu[], menu: Menu | null): { coupon: Coupon | null; menu: Menu | null; price: number | null; reason?: string } {
+  const key = matchKey(p.coupon);
+  if (!key || !coupons.length) return { coupon: null, menu: null, price: null };
+  const live = coupons.filter(c => c.active !== false);
+  let cands = live.filter(c => matchKey(c.name) === key);
+  // 完全一致が無いときだけ：自社のクーポン名がメールの文の頭にある（後ろに説明が付いた形）。短すぎる名前は使わない
+  if (!cands.length) cands = live.filter(c => { const k = matchKey(c.name); return k.length >= 8 && key.startsWith(k); });
+  if (!cands.length) return { coupon: null, menu: null, price: null };
+  const target = (c: Coupon) => {
+    if (menu && (!c.menu_ids.length || c.menu_ids.includes(menu.id))) return menu;
+    if (c.menu_ids.length === 1) return menus.find(m => m.id === c.menu_ids[0]) || null;
+    return menu;
+  };
+  const priceOf = (c: Coupon) => { const m = target(c); return c.kind === "fixed" ? c.value : m ? couponPrice(c.kind, c.value, m.price) : null; };
+  let pick: Coupon | null = cands.length === 1 ? cands[0] : null;
+  if (!pick && p.total != null) { const hit = cands.filter(c => priceOf(c) === p.total); if (hit.length === 1) pick = hit[0]; }
+  if (!pick) return { coupon: null, menu: null, price: null, reason: `同じ名前のクーポンが${cands.length}つあり、予定金額${p.total != null ? `（${p.total.toLocaleString()}円）` : ""}からどれか決められませんでした` };
+  return { coupon: pick, menu: target(pick), price: priceOf(pick) };
 }
 export function resolveStaff(name: string | null, staff: Staff[], mappings: HpbMapping[]): Staff | null {
   if (!name) return null;
@@ -176,7 +201,16 @@ export async function applyHpb(ctx: InboundCtx, parsed0: HpbParsed, manual?: Hpb
 
   // メニュー・人数・時間
   const mm = resolveMenu(p, ctx.menus, ctx.mappings, ctx.settings?.default_menu_id);
-  const menu = manual?.menu_id ? ctx.menus.find(m => m.id === manual.menu_id) || mm.menu : mm.menu;
+  let menu = manual?.menu_id ? ctx.menus.find(m => m.id === manual.menu_id) || mm.menu : mm.menu;
+  // クーポン：HPBのクーポン名と同じ名前の自社クーポンを付ける（会計でそのクーポン価格になる）
+  const cp = resolveCoupon(p, ctx.coupons || [], ctx.menus, menu);
+  if (cp.coupon) {
+    if (!menu && cp.menu) { menu = cp.menu; info.push(`メニューはクーポンの対象（${cp.menu.name}）にしました`); }
+    else if (menu && cp.coupon.menu_ids.length && !cp.coupon.menu_ids.includes(menu.id)) warnings.push(`クーポン「${cp.coupon.name}」の対象メニューと、台帳のメニュー（${menu.name}）が違います。会計で確認してください`);
+    if (cp.price != null && p.total != null && p.total < cp.price) warnings.push(`HPBの予定金額（${p.total.toLocaleString()}円）がクーポン価格（${cp.price.toLocaleString()}円）より低いです。会計で確認してください`);
+    else if (cp.price != null && p.total != null && p.total > cp.price) info.push(`予定金額がクーポン価格より${(p.total - cp.price).toLocaleString()}円高いです（オプションなど）`);
+  } else if (cp.reason) warnings.push(`${cp.reason}。会計でクーポンを選んでください`);
+  const couponId = cp.coupon?.id ?? null;
   if (!menu) warnings.push(`メニューの対応が見つかりません（「${p.coupon || p.menu || "（クーポン名なし）"}」）。設定＞HPB連携で対応を足してください`);
   else if (mm.via === "default" && !manual?.menu_id) warnings.push(`対応が無いので、いつものメニュー（${menu.name}）にしました`);
   const people = Math.max(1, Math.min(4, manual?.people || mm.people || (p.people > 1 ? p.people : 0) || menu?.people || 1));
@@ -238,7 +272,7 @@ export async function applyHpb(ctx: InboundCtx, parsed0: HpbParsed, manual?: Hpb
     for (let k = 0; k < people; k++) rows.push({
       store_id: ctx.store.id, customer_id: k === 0 ? customerId : null, customer_name: k === 0 ? null : `${display}（同行者）`, staff_id: assigned[k] ?? null, lane_id: null,
       start_at: p.startIso, end_at: endIso, status: "booked", channel: "hpb", external_ref: ref, menu_ids: menu ? [menu.id] : [], nominated: k === 0 && !!nom, pair_group: grp,
-      note: k === 0 ? noteBase : `HPB ${ref}（同行者）`, price_quote: k === 0 ? p.total : null, intake: k === 0 ? intake : null, alert,
+      note: k === 0 ? noteBase : `HPB ${ref}（同行者）`, price_quote: k === 0 ? p.total : null, intake: k === 0 ? intake : null, alert, coupon_id: k === 0 ? couponId : null,
     });
     const made = await ctx.insertBookings(rows);
     ids.push(...made.map(b => b.id));
@@ -252,7 +286,7 @@ export async function applyHpb(ctx: InboundCtx, parsed0: HpbParsed, manual?: Hpb
       const b = rows[k];
       if (k >= people) { await ctx.updateBooking(b.id, { status: "cancelled", note: `${b.note || ""}／HPB変更で人数が減ったためキャンセル` }); continue; }
       await ctx.updateBooking(b.id, { start_at: p.startIso, end_at: endIso, staff_id: assigned[k] ?? b.staff_id ?? null, ...(menu ? { menu_ids: [menu.id] } : {}), pair_group: people > 1 ? grp : b.pair_group ?? null, alert,
-        ...(k === 0 ? { nominated: !!nom, price_quote: p.total ?? b.price_quote ?? null } : {}), note: `${b.note ? b.note + "／" : ""}HPB変更 ${prevLabel}→${label(p.startIso)}` });
+        ...(k === 0 ? { nominated: !!nom, price_quote: p.total ?? b.price_quote ?? null, ...(couponId ? { coupon_id: couponId } : {}) } : {}), note: `${b.note ? b.note + "／" : ""}HPB変更 ${prevLabel}→${label(p.startIso)}` });
       ids.push(b.id);
     }
     if (people > rows.length) {
