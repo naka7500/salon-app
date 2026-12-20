@@ -34,6 +34,9 @@ export default function ShiftsPage() {
   const [menus, setMenus] = useState<Menu[]>([]);
   const [caps, setCaps] = useState<Capabilities>({ goals: false, shiftBreaks: false, lastOrder: false, phaseC: false, staffSettings: false, v11: false });
   const [showLast, setShowLast] = useState(false);
+  // 日付のチェック → 選んだ日にまとめて入れる
+  const [sel, setSel] = useState<string[]>([]);
+  const [selStaff, setSelStaff] = useState<string[] | null>(null);   // null＝全員
 
   const reload = useCallback(async () => {
     const to = addDays(days[days.length - 1], 1);
@@ -43,7 +46,23 @@ export default function ShiftsPage() {
   useEffect(() => { (async () => { const st = await repo.store(); setStore(st); setStoreName(st.name); setStaff(await repo.staff()); repo.allStaff().then(setAllStaff).catch(() => {}); setPatterns(await repo.shiftPatterns()); setMenus(await repo.menus()); setCaps(await repo.capabilities()); })(); }, [repo]);
   const last = lastOrderOffset(store, menus);
   useEffect(() => { void (async () => { await reload(); })(); }, [reload]);
-  const changeYm = (v: string) => { setYm(v); setDirty(false); setMsg(null); };
+  const changeYm = (v: string) => { setYm(v); setDirty(false); setMsg(null); setSel([]); };
+  const toggleDay = (d: string) => setSel(x => x.includes(d) ? x.filter(y => y !== d) : [...x, d]);
+  const toggleWd = (w: number) => { const ds = days.filter(d => dow(d) === w); setSel(x => ds.every(d => x.includes(d)) ? x.filter(d => !ds.includes(d)) : [...new Set([...x, ...ds])]); };
+  const targets = staff.filter(s => !selStaff || selStaff.includes(s.id));
+  const toggleStaff = (id: string) => setSelStaff(x => { const cur = x ?? staff.map(s => s.id); const nx = cur.includes(id) ? cur.filter(y => y !== id) : [...cur, id]; return nx.length === staff.length ? null : nx; });
+  async function bulkSet(p: ShiftPattern | null) {
+    const ds = days.filter(d => sel.includes(d));
+    if (!ds.length || !targets.length) return;
+    const filled = ds.reduce((a, d) => a + targets.filter(s => cellOf(s.id, d)).length, 0);
+    const who = targets.map(s => s.name).join("・");
+    if (!p) { if (!filled) { setMsg({ t: "選んだ日に、消すシフトがありません", ok: false }); return; } if (!confirm(`選んだ ${ds.length}日・${who} のシフト ${filled}件を消します。よろしいですか？`)) return; }
+    else if (filled && !confirm(`選んだ ${ds.length}日のうち、入力済みの ${filled}件を「${p.name}」で上書きします。よろしいですか？`)) return;
+    if (p) await apply(ds.flatMap(d => targets.map(s => rowFrom(p, s.id, d, cellOf(s.id, d)))));
+    else await apply([], ds.flatMap(d => targets.filter(s => cellOf(s.id, d)).map(s => ({ staff_id: s.id, date: d }))));
+    setMsg({ t: p ? `${ds.length}日・${who} に「${p.name}」を入れました（${ds.length * targets.length}件）` : `${filled}件 消しました`, ok: true });
+    setSel([]);
+  }
 
   const cellOf = (sid: string, d: string) => shifts.find(s => s.staff_id === sid && s.date === d);
   const patOf = (s?: Shift) => s && (patterns.find(p => p.id === s.pattern_id) || patterns.find(p => p.kind === s.kind && (s.kind !== "work" || (p.start_time === s.start_time && p.end_time === s.end_time))));
@@ -117,14 +136,18 @@ export default function ShiftsPage() {
   }
 
   const today = todayStr();
+  const HEAD_H = tab === "shift" ? 62 : 40;
   const missingDays = days.filter(d => !shifts.some(s => s.date === d)).length;
   const head = (
     <div className="flex sticky top-0 z-20 bg-stone-100 border-b">
-      <div className="shrink-0 sticky left-0 z-10 bg-stone-100 border-r px-2 text-xs text-stone-500 flex items-end pb-1" style={{ width: NAME_W, height: 40 }}>スタッフ</div>
-      {days.map(d => { const w = dow(d); return (
-        <button key={d} onClick={() => onDayHeader(d)} title={brush ? "この日の全員に入れる" : ""} className={`shrink-0 border-r text-center leading-tight text-xs ${d === today ? "bg-amber-200" : ""} ${brush && tab === "shift" ? "hover:bg-amber-100 cursor-pointer" : "cursor-default"}`} style={{ width: CELL_W, height: 40 }}>
-          <div className="font-semibold">{Number(d.slice(8))}</div><div className={w === 0 ? "text-rose-600" : w === 6 ? "text-sky-700" : "text-stone-500"}>{WD[w]}</div>
-        </button>); })}
+      <div className="shrink-0 sticky left-0 z-10 bg-stone-100 border-r px-2 text-xs text-stone-500 flex flex-col justify-end pb-1" style={{ width: NAME_W, height: HEAD_H }}><span>スタッフ</span>{tab === "shift" && <span className="text-[10px] text-stone-400">☑ 日を選ぶ →</span>}</div>
+      {days.map(d => { const w = dow(d); const on = sel.includes(d); return (
+        <div key={d} className={`shrink-0 border-r ${on ? "bg-sky-100" : d === today ? "bg-amber-200" : ""}`} style={{ width: CELL_W, height: HEAD_H }}>
+          <button onClick={() => onDayHeader(d)} title={brush ? "この日の全員に入れる" : ""} className={`w-full text-center leading-tight text-xs ${brush && tab === "shift" ? "hover:bg-amber-100 cursor-pointer" : "cursor-default"}`} style={{ height: 36 }}>
+            <div className="font-semibold">{Number(d.slice(8))}</div><div className={w === 0 ? "text-rose-600" : w === 6 ? "text-sky-700" : "text-stone-500"}>{WD[w]}</div>
+          </button>
+          {tab === "shift" && <label className="flex items-center justify-center cursor-pointer" style={{ height: 26 }} title="この日を選ぶ（まとめて入力）"><input type="checkbox" className="w-4 h-4 accent-sky-600" aria-label={`${Number(d.slice(8))}日を選ぶ`} checked={on} onChange={() => toggleDay(d)} /></label>}
+        </div>); })}
       <div className="shrink-0 border-r text-center text-[11px] text-stone-600 flex items-center justify-center" style={{ width: 46 }}>出勤</div>
       <div className="shrink-0 border-r text-center text-[11px] text-stone-600 flex items-center justify-center" style={{ width: 46 }}>{tab === "break" ? "未取得" : "有給"}</div>
       {tab === "shift" && <div className="shrink-0 text-center text-[11px] text-stone-600 flex items-center justify-center" style={{ width: 46 }} title="夏季冬季休暇">夏冬休</div>}
@@ -167,6 +190,23 @@ export default function ShiftsPage() {
         </>}
         {tab === "break" && <span className="text-stone-500">休憩が取れなかった日にチェック（出勤日だけ）。給与の休憩手当に使います。</span>}
       </div>
+      {tab === "shift" && <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 mb-2 text-xs rounded border px-2 py-1.5 ${sel.length ? "bg-sky-50 border-sky-300" : "bg-white border-stone-200"}`}>
+        <span className="font-semibold text-stone-700">日を選んで一括設定</span>
+        <span className="text-stone-500">曜日：</span>
+        {[1, 2, 3, 4, 5, 6, 0].map(w => { const ds = days.filter(d => dow(d) === w); const all = ds.length > 0 && ds.every(d => sel.includes(d)); return <button key={w} onClick={() => toggleWd(w)} className={`px-2 py-0.5 max-sm:min-h-10 rounded border ${all ? "bg-sky-600 text-white border-sky-600" : "bg-white hover:bg-stone-100"} ${w === 0 ? "text-rose-600" : w === 6 ? "text-sky-700" : ""} ${all ? "!text-white" : ""}`} title={`${WD[w]}曜を全部選ぶ／外す`}>{WD[w]}</button>; })}
+        <button className="px-2 py-0.5 max-sm:min-h-10 rounded border bg-white hover:bg-stone-100" onClick={() => setSel(sel.length === days.length ? [] : [...days])}>{sel.length === days.length ? "全部外す" : "全部の日"}</button>
+        {sel.length > 0 && <>
+          <span className="font-semibold text-sky-800 ml-1">{sel.length}日 選択中</span>
+          {staff.length > 1 && <><span className="text-stone-500">だれに：</span>
+            {staff.map(s => <label key={s.id} className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" className="w-4 h-4 accent-sky-600" checked={targets.includes(s)} onChange={() => toggleStaff(s.id)} />{s.name}</label>)}</>}
+          <span className="text-stone-500">入れる：</span>
+          {patterns.map(p => <button key={p.id} disabled={busy || !targets.length} onClick={() => bulkSet(p)} className="px-2 py-0.5 max-sm:min-h-10 max-sm:min-w-11 rounded font-semibold disabled:opacity-40" style={{ background: p.color, color: textOn(p.color) }} title={p.kind === "work" ? `${p.start_time}〜${p.end_time}` : KIND_LABEL[p.kind]}>{p.name}</button>)}
+          <button disabled={busy || !targets.length} onClick={() => bulkSet(null)} className="px-2 py-0.5 max-sm:min-h-10 rounded border bg-white text-rose-600 hover:bg-rose-50 disabled:opacity-40">消す</button>
+          <button onClick={() => setSel([])} className="px-2 py-0.5 max-sm:min-h-10 rounded border bg-white hover:bg-stone-100">選択を外す</button>
+          {!targets.length && <span className="text-rose-600">スタッフを1人以上選んでください</span>}
+        </>}
+        {!sel.length && <span className="text-stone-400">日付の下のチェック（または曜日ボタン）で日を選ぶと、まとめて入れられます</span>}
+      </div>}
       {msg && <div className={`mb-2 text-sm px-3 py-2 rounded ${msg.ok ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-rose-50 text-rose-700 border border-rose-200"}`}>{msg.t}</div>}
 
       <div className="overflow-auto border rounded bg-white" style={{ maxHeight: "70vh" }}>
@@ -184,7 +224,7 @@ export default function ShiftsPage() {
                   </label>;
                 }
                 return (
-                  <button key={d} onClick={() => onCell(s.id, d)} disabled={busy || ro} className={`shrink-0 border-r p-0.5 ${d === today ? "bg-amber-50" : ""} hover:ring-2 hover:ring-inset hover:ring-amber-400`} style={{ width: CELL_W, height: 44 }}
+                  <button key={d} onClick={() => onCell(s.id, d)} disabled={busy || ro} className={`shrink-0 border-r p-0.5 ${sel.includes(d) && targets.includes(s) ? "bg-sky-100" : d === today ? "bg-amber-50" : ""} hover:ring-2 hover:ring-inset hover:ring-amber-400`} style={{ width: CELL_W, height: 44 }}
                     title={c ? `${p?.name || KIND_LABEL[c.kind]}${c.kind === "work" ? ` ${c.start_time}〜${c.end_time}` : ""}${c.break_start ? `（休憩 ${c.break_start}〜${c.break_end}）` : ""}` : "未入力"}>
                     {c ? <div className="w-full h-full rounded-sm flex flex-col items-center justify-center leading-none" style={{ background: p?.color || "#ccc", color: textOn(p?.color || "#ccc") }}>
                       <span className="text-[11px] font-bold">{p?.name || KIND_LABEL[c.kind]}</span>
