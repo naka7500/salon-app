@@ -255,6 +255,13 @@ export default function PublicBookingPage({ params }: { params: Promise<{ storeS
       <div className="text-sm text-stone-600">{t.closedNote}</div>
     </div>
   );
+  // 0027：サロンボードへの自動反映がつながっていない間は、メンテナンス中の案内だけ（予約には進めない）
+  if (store.maintenance) return shell(
+    <div className="px-4 pt-10 text-center space-y-4" data-testid="maintenance">
+      <h1 className="text-xl font-bold">{lang === "en" ? "Under maintenance" : "ただいまメンテナンス中です"}</h1>
+      <p className="text-sm text-stone-600">{errorText(new Error("maintenance"), lang)}</p>
+      {store.phone && <a className="inline-flex min-h-12 px-6 items-center rounded-2xl border border-stone-300 bg-white font-bold" href={`tel:${store.phone}`}>{store.phone}</a>}
+    </div>);
   // 0026：「LINEの中だけ」の店舗を LINE の外で開いた（または LINE の確認ができなかった）→ 予約には進めず、LINE への案内だけ
   if (lineBlocked) {
     if (liff.phase === "loading") return shell(<div className="p-10 text-center text-stone-500" data-testid="line-checking">{t.lineChecking}</div>);

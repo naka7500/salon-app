@@ -11,6 +11,8 @@ export interface PublicStore {
   intake_questions?: IntakeQuestion[]|null; today: string;
   /** 0026：true＝ネット予約は LINE の中だけ（LINEの外で開いた人には案内だけ出す）。0026 未適用のDBでは無い＝今までどおり両方 */
   line_only?: boolean|null;
+  /** 0027：true＝サロンボードへの自動反映がつながっていないので、ネット予約は一時的にメンテナンス中 */
+  maintenance?: boolean|null;
 }
 export interface PublicMenu { id: string; name: string; name_en?: string|null; description?: string|null; description_en?: string|null; image_url?: string|null; price: number; duration_min: number; target: Target; nominatable: boolean; people: number; color?: string|null;
   /** 0009：付けられるオプショングループ。price_per='group'＝ペアの料金は1組の料金（0009より前は1名分） */
@@ -361,6 +363,7 @@ export const ERROR_TEXT: Record<string, { ja: string; en: string }> = {
   not_found: { ja: "ご予約が見つかりません。", en: "Booking not found." },
   store_not_found: { ja: "店舗が見つかりません。", en: "Salon not found." },
   not_ready: { ja: "ネット予約は準備中です。", en: "Online booking is coming soon." },
+  maintenance: { ja: "ただいまネット予約はメンテナンス中です。少し時間をおいてお試しいただくか、店舗にお電話ください。", en: "Online booking is temporarily under maintenance. Please try again later or call the salon." },
   line_only: { ja: "この店舗のネット予約は、LINE公式アカウントからだけ受け付けています。LINEから開き直してください。", en: "This salon accepts online bookings only from its official LINE account. Please open this page from LINE." },
   line_expired: { ja: "LINEの確認の期限が切れました。お手数ですが、LINEからこのページを開き直してください。", en: "Your LINE session has expired. Please reopen this page from LINE." },
   option_required: { ja: "必須のオプションを選んでください。", en: "Please choose the required option." },
