@@ -79,11 +79,18 @@ async function login(page, c) {
   await pause(600, 1400);
   await page.locator('#idPasswordInputForm input[name="password"]').fill(c.pw);
   await pause(600, 1400);
-  await Promise.all([
-    page.waitForLoadState("domcontentloaded").catch(() => {}),
-    page.locator("#idPasswordInputForm a.loginBtnSize, a.common-CNCcommon__primaryBtn.loginBtnSize").first().click(),
-  ]);
+  // 押したあとの画面の切り替わりは click には待たせない（読み込みが長いと click が時間切れになるため）。自分で待って、着いた先を見る
+  await page.locator("#idPasswordInputForm a.loginBtnSize, a.common-CNCcommon__primaryBtn.loginBtnSize").first().click({ noWaitAfter: true });
+  await page.waitForURL(u => !/\/login\/?$/.test(new URL(u).pathname), { timeout: 45_000, waitUntil: "commit" }).catch(() => {});
+  await page.waitForLoadState("domcontentloaded", { timeout: 30_000 }).catch(() => {});
   await pause(3000, 5000);
+  // 着いた先（アドレスの道筋とタイトルだけ。お客様の情報やID・パスワードは出さない）
+  const where = (() => { try { return new URL(page.url()).pathname; } catch { return "?"; } })();
+  log("ログイン後の画面", where, "／", (await page.title().catch(() => "")).slice(0, 40));
+  if (await isLoggedOut(page)) {
+    const msg = (await page.locator('[class*="error" i], [class*="err" i], .mod_color_red').allInnerTexts().catch(() => [])).join(" ").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (msg) log("ログイン画面の表示", msg);
+  }
   if (/recaptcha|hcaptcha|turnstile|captcha/i.test(await page.content())) throw new Captcha("ログイン後に画像認証が出ました");
   if (await isLoggedOut(page)) throw new NeedLogin("ログインできませんでした（ID・パスワードの変更や、追加の確認の可能性）");
   log("ログインできました");
