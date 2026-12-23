@@ -1,3 +1,6 @@
 node_modules/
 config.json
 *.log
+diag_log.txt
+diag_login.png
+log_copy.txt
