@@ -37,7 +37,7 @@ const pause = (a = 1500, b = 3500) => sleep(a + Math.random() * (b - a));   // �
 function creds() {
   const f = path.join(DATA, "cred.json");
   if (!fs.existsSync(f)) throw new Error("cred.json がありません。setup.ps1 を実行してください。");
-  const ps = `$o = Get-Content -Raw -Encoding UTF8 '${f.replace(/'/g, "''")}' | ConvertFrom-Json; ` +
+  const ps = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; $o = Get-Content -Raw -Encoding UTF8 '${f.replace(/'/g, "''")}' | ConvertFrom-Json; ` +
     `$r = @{}; foreach ($k in 'id','pw','secret') { $s = ConvertTo-SecureString $o.$k; $r[$k] = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }; $r | ConvertTo-Json -Compress`;
   const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", windowsHide: true });
   const c = JSON.parse(out);
