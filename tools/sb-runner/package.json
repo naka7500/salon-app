@@ -1,0 +1,9 @@
+{
+  "name": "sb-runner",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "自社POSの予約をサロンボードの「予定」に反映する（職場PCで動かす）",
+  "scripts": { "start": "node runner.mjs", "once": "node runner.mjs --once", "dry": "node runner.mjs --once --dry" },
+  "dependencies": { "playwright": "^1.49.0" }
+}

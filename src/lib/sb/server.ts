@@ -62,6 +62,6 @@ export async function sbReport(secretHeader: string | null, body: unknown) {
     must(await db().from("sb_blocks").update({ removed_at: now }).eq("store_id", storeId).eq("booking_id", w.booking_id).is("removed_at", null));
     must(await db().from("sb_blocks").insert({ store_id: storeId, booking_id: w.booking_id, sb_staff: String(w.sb_staff), date: w.date, start_hm: w.start_hm, end_hm: w.end_hm }));
   }
-  if (sync) must(await db().from("sb_sync").update({ last_seen_at: now, last_status: b.status, last_error: b.status === "ok" ? null : String(b.error ?? "").slice(0, 300) || null, ...(b.status === "ok" ? { last_ok_at: now } : {}), updated_at: now }).eq("store_id", storeId));
+  if (sync) must(await db().from("sb_sync").update({ last_seen_at: now, last_status: b.status, last_error: String(b.error ?? "").slice(0, 300) || null,   // ok でも「入れられなかった予約がある」などの注意を残せる ...(b.status === "ok" ? { last_ok_at: now } : {}), updated_at: now }).eq("store_id", storeId));
   return { ok: true, enabled: !!sync?.enabled };
 }

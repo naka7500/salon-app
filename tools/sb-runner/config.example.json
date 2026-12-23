@@ -1,0 +1,10 @@
+{
+  "apiBase": "https://salon-app-alpha-seven.vercel.app",
+  "storeCode": "H000805291",
+  "staffMap": { "ISHINISHI": "W001513413" },
+  "title": "POS予約",
+  "intervalMinutes": 10,
+  "dryRun": true,
+  "headless": false,
+  "maxOpsPerCycle": 6
+}
